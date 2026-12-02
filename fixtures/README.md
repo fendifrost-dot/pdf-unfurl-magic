@@ -13,6 +13,7 @@ npm run fixtures:generate
 | `simple-text.pdf`     | 1     | Load / click-to-edit / e-sign drop. Helvetica only. Contains `REPLACE_ME`.                                                                      |
 | `multi-font.pdf`      | 1     | Font-matching after the edit-fidelity PR. Helvetica, Bold, Times, Courier.                                                                      |
 | `lines-and-text.pdf`  | 1     | Table rules + a signature line. Neighbouring vectors must survive a one-box edit.                                                               |
+| `cid-statement-columns.pdf` | 1 | Earnings-style columns in a subsetted Identity-H CID font (Liberation Sans, digit 3 omitted). 20 right-aligned numeric rows, ~4pt column gaps, table rules. CURRENT cell `$1,479.20`. Fictional header only. |
 | `image-and-text.pdf`  | 1     | Embedded PNG + caption. The image object must not flatten when text is edited.                                                                  |
 | `comma-amounts.pdf`   | 1     | Amounts with commas (`2,500.00`) plus a multi-run POS line. Text-extract / font-mimic QA.                                                       |
 | `multi-page.pdf`      | 3     | Split / extract / merge / **reorder 3-1-2** / **delete page 2** / **extract page 2**, page-count badge, untouched-page regression. Markers `PAGE_MARKER_1`…`3`. |

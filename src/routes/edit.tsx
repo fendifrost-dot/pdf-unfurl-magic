@@ -958,9 +958,35 @@ function Editor() {
   // the rest of the file — no overlay whiteout over watermarks.
   useEffect(() => {
     if (!doc) return;
-    const nativeEdits = Object.values(edits).filter(
+    const fields = selected ? columnFieldsForLine(selected) : [];
+    const livePending: Edit | null = (() => {
+      if (!selected || selected.page !== page || selected.source === "ocr") return null;
+      if (chunkRowsForSelection(selected).length > 1) return null;
+      if (fields.length > 1) {
+        const memberTexts = Object.fromEntries(
+          fields.map((field) => [field.id, (memberDrafts[field.id] ?? field.text).trim()]),
+        );
+        const pending: Edit = {
+          line: selected,
+          text: joinColumnDrafts(fields, memberTexts),
+          ...(fontChoiceId ? { fontChoiceId } : {}),
+          memberTexts,
+        };
+        return editIsPending(pending) ? pending : null;
+      }
+      const pending: Edit = {
+        line: selected,
+        text: draft.trim() || selected.text,
+        ...(fontChoiceId ? { fontChoiceId } : {}),
+      };
+      return editIsPending(pending) ? pending : null;
+    })();
+    const committed = Object.values(edits).filter(
       (edit) => edit.line.page === page && edit.line.source !== "ocr" && editIsPending(edit),
     );
+    const nativeEdits = livePending
+      ? [...committed.filter((edit) => edit.line.id !== livePending.line.id), livePending]
+      : committed;
     let cancelled = false;
     let gen = canvasGenRef.current;
 
@@ -990,8 +1016,8 @@ function Editor() {
     }
 
     gen = ++canvasGenRef.current;
-
-    void (async () => {
+    const timer = window.setTimeout(() => {
+      void (async () => {
       try {
         const patches: TextPatch[] = nativeEdits.flatMap((edit) => {
           const option = fontCatalog.find(
@@ -1019,12 +1045,14 @@ function Editor() {
       } catch {
         if (!cancelled) setPageHasPatchedPreview(false);
       }
-    })();
+      })();
+    }, livePending ? 140 : 0);
 
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
-  }, [doc, page, edits, fontCatalog, fontChoiceId, displayRotation]);
+  }, [doc, page, edits, fontCatalog, fontChoiceId, displayRotation, selected, draft, memberDrafts]);
 
   useEffect(() => {
     if (!doc || !selectedImage) {
@@ -2044,6 +2072,12 @@ function Editor() {
         const canvasShowsApplied = pageHasPatchedPreview && textChanged && line.source !== "ocr";
         const columnar = isColumnarLine(line);
         const chunky = isChunkSelection(line);
+        // The patched canvas is the digit layer. A transparent HTML label on
+        // top of the still-visible original glyphs is what jumbles CID columns.
+        const canvasOwnsDigits =
+          line.source !== "ocr" &&
+          !showEditHighlight &&
+          (overlay.isLivePreview || (pageHasPatchedPreview && textChanged));
         const showLabel =
           overlayShouldPaintLabel({
             isEdited: textChanged,
@@ -2053,6 +2087,7 @@ function Editor() {
             nativeCanvasVisible: previewLayers.showNativeCanvas,
             source: showingOcr ? "ocr" : line.source,
           }) &&
+          !canvasOwnsDigits &&
           !(columnar && overlay.isLivePreview && !showEditHighlight) &&
           !chunky;
         const boxes = line.members?.length ? line.members : [line];

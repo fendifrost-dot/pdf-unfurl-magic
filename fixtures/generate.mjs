@@ -12,6 +12,7 @@ import { PDFDocument, StandardFonts, rgb } from "pdf-lib";
 import { buildSampleAcroFormPdf } from "../src/lib/pdf-acroform.ts";
 import { encodePng } from "../src/lib/tiny-png.ts";
 import { buildPasswordOpenPdf } from "../src/lib/pdf-password-fixture.ts";
+import { buildCidStatementColumns } from "./cid-statement.mjs";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
 
@@ -351,6 +352,15 @@ const BUILDERS = [
     summary: "Helvetica, Helvetica-Bold, Times-Roman, Courier on one page.",
     build: multiFont,
     maxBytes: 12_000,
+  },
+  {
+    file: "cid-statement-columns.pdf",
+    pages: 1,
+    kind: "cid-statement-columns",
+    summary:
+      "Identity-H subset (digit 3 omitted) with 20 right-aligned amount rows. Column gaps are about 4pt. CURRENT cell $1,479.20.",
+    build: buildCidStatementColumns,
+    maxBytes: 48_000,
   },
   {
     file: "lines-and-text.pdf",
