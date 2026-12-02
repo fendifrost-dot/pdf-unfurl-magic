@@ -176,6 +176,16 @@ export function viewBoxFromSize(width: number, height: number): PdfViewBox {
   return [0, 0, width, height];
 }
 
+/** Crop box in PDF user space, including a non-zero origin. */
+export function viewBoxFromCropBox(box: {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}): PdfViewBox {
+  return [box.x, box.y, box.x + box.width, box.y + box.height];
+}
+
 export function displayPageRotation(
   session: Record<number, PageRotateDeg>,
   page: number,
@@ -238,10 +248,7 @@ export async function inspectPageLayout(bytes: ArrayBuffer): Promise<{
   const pages = doc.getPages();
   return {
     rotations: pages.map((page) => pageRotationOf(page)),
-    viewBoxes: pages.map((page) => {
-      const { width, height } = page.getSize();
-      return viewBoxFromSize(width, height);
-    }),
+    viewBoxes: pages.map((page) => viewBoxFromCropBox(page.getCropBox())),
   };
 }
 

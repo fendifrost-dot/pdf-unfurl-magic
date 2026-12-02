@@ -52,7 +52,7 @@ export function textPageFooter(input: {
     return "This page looks scanned. Ghost boxes are not real text operators — use Enhance page & OCR in the side panel.";
   }
   const n = input.nativeLineCount;
-  return `${n} text line${n === 1 ? "" : "s"} on this page. Click a row to edit the whole line; Shift-click a fragment for one run.`;
+  return `${n} text line${n === 1 ? "" : "s"} on this page. Click a word to highlight and edit it; Shift-click a row to edit the whole line.`;
 }
 
 /** Text chip always leaves Enhance, including after OCR produced boxes. */
@@ -153,7 +153,7 @@ export function emptySelectionCopy(input: {
     body:
       input.textSelectMode === "marquee"
         ? "Drag a rectangle across any text runs or several statement rows, then edit each selected row in the chunk editor."
-        : "Click any line on the page to open it here, or switch to Image studio. Enhance is optional if picking feels wrong.",
+        : "Click a word on the page to highlight and edit it. Shift-click a row to edit the whole line. Enhance is optional if picking feels wrong.",
   };
 }
 

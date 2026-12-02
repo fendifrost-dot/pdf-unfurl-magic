@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as EditRouteImport } from './routes/edit'
+import { Route as LedgerRouteImport } from './routes/ledger'
 import { Route as MergeRouteImport } from './routes/merge'
 import { Route as ScanRouteImport } from './routes/scan'
 import { Route as SignRouteImport } from './routes/sign'
@@ -24,6 +25,11 @@ const IndexRoute = IndexRouteImport.update({
 const EditRoute = EditRouteImport.update({
   id: '/edit',
   path: '/edit',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LedgerRoute = LedgerRouteImport.update({
+  id: '/ledger',
+  path: '/ledger',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MergeRoute = MergeRouteImport.update({
@@ -50,6 +56,7 @@ const SplitRoute = SplitRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/edit': typeof EditRoute
+  '/ledger': typeof LedgerRoute
   '/merge': typeof MergeRoute
   '/scan': typeof ScanRoute
   '/sign': typeof SignRoute
@@ -58,6 +65,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/edit': typeof EditRoute
+  '/ledger': typeof LedgerRoute
   '/merge': typeof MergeRoute
   '/scan': typeof ScanRoute
   '/sign': typeof SignRoute
@@ -67,6 +75,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/edit': typeof EditRoute
+  '/ledger': typeof LedgerRoute
   '/merge': typeof MergeRoute
   '/scan': typeof ScanRoute
   '/sign': typeof SignRoute
@@ -74,15 +83,24 @@ export interface FileRoutesById {
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/edit' | '/merge' | '/scan' | '/sign' | '/split'
+  fullPaths: '/' | '/edit' | '/ledger' | '/merge' | '/scan' | '/sign' | '/split'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/edit' | '/merge' | '/scan' | '/sign' | '/split'
-  id: '__root__' | '/' | '/edit' | '/merge' | '/scan' | '/sign' | '/split'
+  to: '/' | '/edit' | '/ledger' | '/merge' | '/scan' | '/sign' | '/split'
+  id:
+    | '__root__'
+    | '/'
+    | '/edit'
+    | '/ledger'
+    | '/merge'
+    | '/scan'
+    | '/sign'
+    | '/split'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   EditRoute: typeof EditRoute
+  LedgerRoute: typeof LedgerRoute
   MergeRoute: typeof MergeRoute
   ScanRoute: typeof ScanRoute
   SignRoute: typeof SignRoute
@@ -103,6 +121,13 @@ declare module '@tanstack/react-router' {
       path: '/edit'
       fullPath: '/edit'
       preLoaderRoute: typeof EditRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/ledger': {
+      id: '/ledger'
+      path: '/ledger'
+      fullPath: '/ledger'
+      preLoaderRoute: typeof LedgerRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/merge': {
@@ -139,6 +164,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   EditRoute: EditRoute,
+  LedgerRoute: LedgerRoute,
   MergeRoute: MergeRoute,
   ScanRoute: ScanRoute,
   SignRoute: SignRoute,
