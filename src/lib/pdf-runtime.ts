@@ -9,6 +9,8 @@ import { isDesktopApp } from "./desktop";
 import { saveBytes } from "./file-export";
 import {
   listPageTextShows,
+  unicodeShows,
+  looksLikeAmountFragment,
   looksLikeAmountText,
   looksLikeMoneyColumn,
   shouldStartNewColumn,
@@ -147,6 +149,14 @@ export function groupTextItems(items: RawTextItem[], pageNumber: number): TextLi
       looksLikeMoneyColumn(item.str) &&
       !looksLikeMoneyColumn(anchor.str) &&
       xDelta > Math.max(24, Math.max(item.h, anchor.h) * 2.5);
+    const tightAmountColumn =
+      !!anchor &&
+      looksLikeAmountFragment(anchor.str) &&
+      looksLikeAmountFragment(item.str) &&
+      (gap > Math.max(2.4, Math.max(item.h, anchor.h) * 0.32) ||
+        (anchor.str.trim().length <= 2 &&
+          item.str.trim().length <= 2 &&
+          xDelta > Math.max(6, Math.max(item.h, anchor.h) * 0.85)));
     const overlapOk = gap >= -Math.max(1, Math.max(item.h, anchor?.h ?? 0) * 0.65);
     if (
       last &&
@@ -156,7 +166,8 @@ export function groupTextItems(items: RawTextItem[], pageNumber: number): TextLi
       (gap <= wordGap || glue) &&
       !farColumn &&
       !amountColumn &&
-      !moneyColumn
+      !moneyColumn &&
+      !tightAmountColumn
     ) {
       last.push(item);
     } else {
@@ -554,11 +565,13 @@ export function splitLineByColumnShows(
     const right = Math.max(...group.map((item) => item.x + estimatedShowWidth(item)));
     const y = Math.min(...group.map((item) => item.y));
     const fontSize = Math.max(...group.map((item) => item.fontSize), line.fontSize);
-    const text = group
-      .map((item) => item.text)
-      .join(" ")
-      .replace(/[ \t]+/g, " ")
-      .trim();
+    const parts = group.map((item) => item.text);
+    const text = parts.every((part) => part.length <= 2 && !/\s/.test(part))
+      ? parts.join("")
+      : parts
+          .join(" ")
+          .replace(/[ \t]+/g, " ")
+          .trim();
     return {
       id: `${line.id}-col${index}`,
       page: line.page,
@@ -680,7 +693,11 @@ export async function extractLines(
   if (!sourceBytes) return mergeLinesByBaseline(pdfjsRuns);
 
   try {
-    const shows = await listPageTextShows(sourceBytes, pageNumber);
+    const shows = await unicodeShows(
+      sourceBytes,
+      pageNumber,
+      await listPageTextShows(sourceBytes, pageNumber),
+    );
     if (shows.length === 0) {
       // Do not wipe a page that PDF.js can already read (OCR ghosts, walker
       // misses). Scan-image-only still yields [] because pdfjsRuns is empty.

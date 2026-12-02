@@ -20,6 +20,15 @@
       "expect": "opens"
     },
     {
+      "file": "cid-statement-columns.pdf",
+      "pages": 1,
+      "kind": "cid-statement-columns",
+      "summary": "Identity-H subset (digit 3 omitted) with 20 right-aligned amount rows. Column gaps are about 4pt. CURRENT cell $1,479.20.",
+      "bytes": 36826,
+      "maxBytes": 48000,
+      "expect": "opens"
+    },
+    {
       "file": "lines-and-text.pdf",
       "pages": 1,
       "kind": "lines-text",

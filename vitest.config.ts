@@ -10,7 +10,7 @@ export default defineConfig({
   plugins: [tsconfigPaths()],
   test: {
     environment: "node",
-    include: ["src/**/*.test.ts"],
+    include: ["src/**/*.test.ts", "tests/**/*.test.ts"],
     exclude: ["src/lib/esign.test.ts"],
     setupFiles: ["./src/test/setup.ts"],
     // Forks + --require so pdfjs sees Promise.withResolvers before it evaluates.

@@ -31,6 +31,7 @@ import {
 } from "pdf-lib";
 import { loadPdfDocument } from "./pdf-io";
 import {
+  bytesToLatin1,
   collectTextShows,
   encodePdfHex,
   encodePdfLiteral,
@@ -173,6 +174,14 @@ export function looksLikeMoneyColumn(text: string): boolean {
   return looksLikeAccountingAmount(text, true);
 }
 
+/** A glyph or token that belongs in a numeric column, including a lone currency mark. */
+export function looksLikeAmountFragment(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed) return false;
+  if (looksLikeAmountText(trimmed) || looksLikeMoneyColumn(trimmed)) return true;
+  return /^[$€£¥]$/.test(trimmed);
+}
+
 export function shouldStartNewColumn(
   prev: { x: number; width: number; fontSize?: number; text?: string },
   next: { x: number; fontSize?: number; text?: string },
@@ -192,7 +201,14 @@ export function shouldStartNewColumn(
   const descriptionThenMoney = nextMoney && !prevMoney && xDelta > Math.max(24, em * 2.5);
   const farStart = xDelta > Math.max(columnGap * 3, COLUMN_X_DELTA_FALLBACK);
   const gutterSplit = gap > columnGap && (prevMoney || nextMoney || gap > columnGap * 2);
-  return gutterSplit || farStart || twoAmounts || descriptionThenMoney;
+  // Tight statement columns sit ~4pt apart — closer than a word gap, wider than
+  // the space inside 1,479.20. Split amount fragments there, not digits.
+  const tightAmountColumn =
+    gap > Math.max(2.4, em * 0.32) &&
+    gap < Math.max(16, em * 2) &&
+    looksLikeAmountFragment(prevText) &&
+    looksLikeAmountFragment(nextText);
+  return gutterSplit || farStart || twoAmounts || descriptionThenMoney || tightAmountColumn;
 }
 
 export function clusterBoxesByColumn<
@@ -473,6 +489,113 @@ function readPageFonts(page: PDFPage): Map<string, FontInfo> {
   return map;
 }
 
+function parseToUnicodeCMap(cmap: string): Map<number, string> {
+  const map = new Map<number, string>();
+  const utf16 = (hex: string) => {
+    let out = "";
+    for (let i = 0; i + 3 < hex.length; i += 4) {
+      out += String.fromCharCode(parseInt(hex.slice(i, i + 4), 16));
+    }
+    return out;
+  };
+  const cid = (hex: string) => parseInt(hex, 16);
+  for (const block of cmap.matchAll(/beginbfchar([\s\S]*?)endbfchar/g)) {
+    for (const pair of (block[1] ?? "").matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
+      const unicode = utf16(pair[2] ?? "");
+      if (unicode) map.set(cid(pair[1] ?? "0"), unicode);
+    }
+  }
+  for (const block of cmap.matchAll(/beginbfrange([\s\S]*?)endbfrange/g)) {
+    const body = block[1] ?? "";
+    for (const range of body.matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*\[([\s\S]*?)\]/g)) {
+      let code = cid(range[1] ?? "0");
+      const end = cid(range[2] ?? "0");
+      for (const value of (range[3] ?? "").matchAll(/<([0-9A-Fa-f]+)>/g)) {
+        if (code > end) break;
+        const unicode = utf16(value[1] ?? "");
+        if (unicode) map.set(code, unicode);
+        code += 1;
+      }
+    }
+    for (const range of body.matchAll(/<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>/g)) {
+      let code = cid(range[1] ?? "0");
+      const end = cid(range[2] ?? "0");
+      let point = parseInt(range[3] ?? "0", 16);
+      const width = (range[3] ?? "").length || 4;
+      while (code <= end) {
+        map.set(code, utf16(point.toString(16).padStart(width, "0")));
+        code += 1;
+        point += 1;
+      }
+    }
+  }
+  return map;
+}
+
+function decodeCidText(bytes: Uint8Array, map: Map<number, string>): string | null {
+  if (bytes.length < 2 || bytes.length % 2 !== 0) return null;
+  let out = "";
+  for (let i = 0; i < bytes.length; i += 2) {
+    const code = ((bytes[i] ?? 0) << 8) | (bytes[i + 1] ?? 0);
+    const text = map.get(code);
+    if (!text) return null;
+    out += text;
+  }
+  return out || null;
+}
+
+function toUnicodeMaps(doc: PDFDocument, page: PDFPage): Map<string, Map<number, string>> {
+  const maps = new Map<string, Map<number, string>>();
+  const visit = (fonts: PDFDict) => {
+    for (const [name, value] of fonts.entries()) {
+      const dict = doc.context.lookup(value);
+      if (!(dict instanceof PDFDict)) continue;
+      const raw = dict.get(PDFName.of("ToUnicode"));
+      if (!raw) continue;
+      const stream = raw instanceof PDFRef ? doc.context.lookup(raw) : raw;
+      if (!(stream instanceof PDFStream)) continue;
+      try {
+        const parsed = parseToUnicodeCMap(bytesToLatin1(decodeStream(stream)));
+        if (parsed.size > 0) maps.set(name.decodeText(), parsed);
+      } catch {
+        // A broken CMap should not block a WinAnsi rewrite.
+      }
+    }
+  };
+  const resources = page.node.Resources();
+  const fonts = resources?.lookupMaybe(PDFName.of("Font"), PDFDict);
+  if (fonts) visit(fonts);
+  const xobjects = resources?.lookupMaybe(PDFName.of("XObject"), PDFDict);
+  if (xobjects) {
+    for (const [, value] of xobjects.entries()) {
+      const obj = doc.context.lookup(value);
+      if (!(obj instanceof PDFStream) && !(obj instanceof PDFRawStream)) continue;
+      const formFonts = (obj as PDFRawStream).dict
+        ?.lookupMaybe(PDFName.of("Resources"), PDFDict)
+        ?.lookupMaybe(PDFName.of("Font"), PDFDict);
+      if (formFonts) visit(formFonts);
+    }
+  }
+  return maps;
+}
+
+function showDecoder(doc: PDFDocument, page: PDFPage): (show: TextShow) => TextShow {
+  const maps = toUnicodeMaps(doc, page);
+  return (show) => {
+    const map = maps.get(show.fontName);
+    if (!map) return show;
+    const text = decodeCidText(show.bytes, map);
+    return text ? { ...show, text } : show;
+  };
+}
+
+function readDecodedShows(
+  stream: PageStream,
+  decode: (show: TextShow) => TextShow,
+): TextShow[] {
+  return collectTextShows(stream.tokens).map(decode);
+}
+
 type LocatedShows = { stream: PageStream; shows: TextShow[]; score: number };
 
 function joinedShowText(shows: TextShow[]): string[] {
@@ -734,6 +857,7 @@ function expandLocatedShows(
   streams: PageStream[],
   patch: TextPatch,
   original: string,
+  decode: (show: TextShow) => TextShow,
 ): LocatedShows {
   const head = located.shows[0];
   if (!head) return located;
@@ -750,7 +874,7 @@ function expandLocatedShows(
   const extra: TextShow[] = [];
   for (const stream of streams) {
     if (stream !== located.stream) continue;
-    for (const show of collectTextShows(stream.tokens)) {
+    for (const show of readDecodedShows(stream, decode)) {
       const id = `${show.start}:${show.x.toFixed(2)}:${show.y.toFixed(2)}`;
       if (seen.has(id)) continue;
       if (!sameBaseline(head, show)) continue;
@@ -792,6 +916,7 @@ function dropCoveredShowsOnOtherStreams(
   located: LocatedShows,
   patch: TextPatch,
   original: string,
+  decode: (show: TextShow) => TextShow,
 ) {
   const head = located.shows[0];
   if (!head) return;
@@ -804,7 +929,7 @@ function dropCoveredShowsOnOtherStreams(
 
   for (const stream of streams) {
     if (stream === located.stream) continue;
-    const extras = collectTextShows(stream.tokens).filter((show) => {
+    const extras = readDecodedShows(stream, decode).filter((show) => {
       if (!sameBaseline(head, show)) return false;
       if (!showCoveredByPatch(show, patch)) return false;
       if (showTextInOriginal(show, original)) return true;
@@ -817,10 +942,14 @@ function dropCoveredShowsOnOtherStreams(
   }
 }
 
-function findShowsByBox(streams: PageStream[], patch: TextPatch): LocatedShows | null {
+function findShowsByBox(
+  streams: PageStream[],
+  patch: TextPatch,
+  decode: (show: TextShow) => TextShow,
+): LocatedShows | null {
   let best: LocatedShows | null = null;
   for (const stream of streams) {
-    const hits = collectTextShows(stream.tokens).filter((show) => showOverlapsPatch(show, patch));
+    const hits = readDecodedShows(stream, decode).filter((show) => showOverlapsPatch(show, patch));
     if (hits.length === 0) continue;
     hits.sort((a, b) => a.x - b.x);
     const first = hits[0];
@@ -832,10 +961,79 @@ function findShowsByBox(streams: PageStream[], patch: TextPatch): LocatedShows |
   return best;
 }
 
+function absorbTightGlyphs(shows: TextShow[], pool: TextShow[], original: string): TextShow[] {
+  if (shows.length === 0) return shows;
+  const joinedNow = () =>
+    [...shows, ...added]
+      .sort((a, b) => a.x - b.x || a.start - b.start)
+      .map((show) => show.text)
+      .join("");
+  const matches = (text: string) =>
+    textMatchKey(text) === textMatchKey(original) ||
+    (!!looseAmountKey(original) && looseAmountKey(text) === looseAmountKey(original));
+  if (matches(shows.map((show) => show.text).join(""))) return shows;
+  if (shows.some((show) => [...show.text].length > 2)) return shows;
+
+  const head = shows[0];
+  if (!head) return shows;
+  const added: TextShow[] = [];
+  const taken = new Set(shows.map((show) => show.start));
+  for (let guard = 0; guard < 80; guard++) {
+    const sorted = [...shows, ...added].sort((a, b) => a.x - b.x);
+    const fontSize = head.fontSize || 8;
+    const maxStep = Math.max(fontSize * 0.72, 4.5);
+    const left = sorted[0]?.x ?? head.x;
+    const right = sorted[sorted.length - 1]?.x ?? head.x;
+    let next: TextShow | null = null;
+    for (const candidate of pool) {
+      if (taken.has(candidate.start)) continue;
+      if (candidate.fontName !== head.fontName || !sameBaseline(head, candidate)) continue;
+      if ([...candidate.text].length > 2) continue;
+      if (candidate.x < left - maxStep || candidate.x > right + maxStep) continue;
+      const nearest = sorted.reduce((best, show) =>
+        Math.abs(show.x - candidate.x) < Math.abs(best.x - candidate.x) ? show : best,
+      );
+      const step = Math.abs(candidate.x - nearest.x);
+      if (step < 0.15 || step > maxStep) continue;
+      const text = [...sorted, candidate]
+        .sort((a, b) => a.x - b.x)
+        .map((show) => show.text)
+        .join("");
+      if (textMatchKey(original) && textMatchKey(text).length > textMatchKey(original).length + 1) {
+        continue;
+      }
+      next = candidate;
+      break;
+    }
+    if (!next) break;
+    taken.add(next.start);
+    added.push(next);
+    if (matches(joinedNow())) break;
+  }
+  return [...shows, ...added].sort((a, b) => a.x - b.x || a.start - b.start);
+}
+
+function finishLocatedShows(
+  located: LocatedShows,
+  streams: PageStream[],
+  patch: TextPatch,
+  original: string,
+  decode: (show: TextShow) => TextShow,
+): { stream: PageStream; shows: TextShow[] } {
+  const expanded = expandLocatedShows(located, streams, patch, original, decode);
+  const absorbed = absorbTightGlyphs(
+    expanded.shows,
+    readDecodedShows(expanded.stream, decode),
+    original,
+  );
+  return { stream: expanded.stream, shows: clipShowsToPatchColumns(absorbed, original) };
+}
+
 function findShows(
   streams: PageStream[],
   patch: TextPatch,
   original: string,
+  decode: (show: TextShow) => TextShow = (show) => show,
 ): { stream: PageStream; shows: TextShow[] } | null {
   let best: LocatedShows | null = null;
   const consider = (
@@ -858,7 +1056,7 @@ function findShows(
 
   for (const needle of patchNeedles(patch, original)) {
     for (const stream of streams) {
-      const shows = collectTextShows(stream.tokens);
+      const shows = readDecodedShows(stream, decode);
       for (let i = 0; i < shows.length; i++) {
         const first = shows[i];
         if (!first) continue;
@@ -875,23 +1073,17 @@ function findShows(
     }
   }
 
-  if (best) {
-    const expanded = expandLocatedShows(best, streams, patch, original);
-    return { stream: expanded.stream, shows: clipShowsToPatchColumns(expanded.shows, original) };
-  }
+  if (best) return finishLocatedShows(best, streams, patch, original, decode);
 
-  const boxed = findShowsByBox(streams, patch);
-  if (boxed) {
-    const expanded = expandLocatedShows(boxed, streams, patch, original);
-    return { stream: expanded.stream, shows: clipShowsToPatchColumns(expanded.shows, original) };
-  }
+  const boxed = findShowsByBox(streams, patch, decode);
+  if (boxed) return finishLocatedShows(boxed, streams, patch, original, decode);
 
   // Position fallback: same baseline, nearby x, similar digits/letters.
   const origLoose = looseAmountKey(original) || looseAmountKey(patch.rawText ?? "");
   if (!origLoose) return null;
   let positional: LocatedShows | null = null;
   for (const stream of streams) {
-    for (const show of collectTextShows(stream.tokens)) {
+    for (const show of readDecodedShows(stream, decode)) {
       if (Math.abs(show.y - patch.y) > Math.max(4, show.fontSize)) continue;
       if (Math.abs(show.x - patch.x) > Math.max(patch.width, 80)) continue;
       if (looseAmountKey(show.text) !== origLoose && !findFuzzySpan(show.text, original)) continue;
@@ -900,8 +1092,7 @@ function findShows(
     }
   }
   if (!positional) return null;
-  const expanded = expandLocatedShows(positional, streams, patch, original);
-  return { stream: expanded.stream, shows: clipShowsToPatchColumns(expanded.shows, original) };
+  return finishLocatedShows(positional, streams, patch, original, decode);
 }
 
 function resolveWrite(
@@ -1036,6 +1227,49 @@ function ensurePageFont(page: PDFPage, font: PDFFont): string {
   const key = uniqueFontKey(fontDict);
   fontDict.set(PDFName.of(key), font.ref);
   return key;
+}
+
+function measureShowSpan(shows: TextShow[]): { left: number; right: number } {
+  const sorted = [...shows].sort((a, b) => a.x - b.x || a.start - b.start);
+  const first = sorted[0];
+  if (!first) return { left: 0, right: 0 };
+  if (sorted.length === 1) return { left: first.x, right: first.x + showWidth(first) };
+  const steps: number[] = [];
+  for (let i = 1; i < sorted.length; i++) {
+    const step = sorted[i]!.x - sorted[i - 1]!.x;
+    if (step > 0.15) steps.push(step);
+  }
+  const last = sorted[sorted.length - 1]!;
+  const digitSteps = steps.filter((step) => step > (first.fontSize || 8) * 0.35);
+  const typical = digitSteps.length
+    ? digitSteps[Math.floor(digitSteps.length / 2)]!
+    : (steps[steps.length - 1] ?? showWidth(last));
+  return { left: first.x, right: last.x + typical };
+}
+
+function placeRedraw(
+  patch: TextPatch,
+  shows: TextShow[],
+  sourceSize: number,
+  font: PDFFont | undefined,
+  text: string,
+): { patch: TextPatch; size: number } {
+  const head = shows[0];
+  const span = measureShowSpan(shows);
+  const runWidth = Math.max(span.right - span.left, 1);
+  const amount =
+    shows.length > 1 &&
+    (looksLikeAmountText(patch.originalText ?? "") ||
+      looksLikeMoneyColumn(patch.originalText ?? ""));
+  const fitWidth = amount ? runWidth : Math.max(patch.width || runWidth, runWidth);
+  const size = sizeForWrite(text, sourceSize, fitWidth, font);
+  let x = typeof patch.targetX === "number" ? patch.targetX : (head?.x ?? patch.x);
+  if (amount && typeof patch.targetX !== "number") {
+    const drawn = font ? font.widthOfTextAtSize(text, size) : [...text].length * size * 0.5;
+    x = span.right - drawn;
+  }
+  const y = typeof patch.targetY === "number" ? patch.targetY : (head?.y ?? patch.y);
+  return { size, patch: { ...patch, text, targetX: x, targetY: y } };
 }
 
 function appendRedraw(
@@ -1262,7 +1496,7 @@ export async function inspectTextPatch(
     return buildInspection(false, heuristic, winAnsiMissingEarly, false, { embeddedFonts });
   }
 
-  const located = findShows(streams, patch, original);
+  const located = findShows(streams, patch, original, showDecoder(doc, page));
   const head = located?.shows[0];
   const fontInfo = head ? fonts.get(head.fontName) : undefined;
   const match = matchFont({
@@ -1275,7 +1509,13 @@ export async function inspectTextPatch(
     !!write && !!original.trim() && !streamTextMatchesVisual(write.glyphSource, original);
   const reuse =
     located && write
-      ? canReuseEmbeddedFont(fontInfo, write.glyphSource, write.text, head, original)
+      ? canReuseEmbeddedFont(
+          fontInfo,
+          write.glyphSource,
+          write.text,
+          write.dropRest ? { ...head, bytes: concatShowBytes(located.shows) } : head,
+          original,
+        )
       : false;
   const winAnsiMissing = charsMissingFromWinAnsi(write?.text ?? patch.text);
   let missingGlyphs = reuse ? [] : winAnsiMissing;
@@ -1373,6 +1613,7 @@ export async function applyTextPatchesWithReport(
 
     const streams = allPageStreams(doc, page);
     const fonts = readPageFonts(page);
+    const decode = showDecoder(doc, page);
     const layerEmpty = !streams.some((stream) => hasTextOperators(stream.tokens));
 
     const queue = [...pagePatches];
@@ -1380,7 +1621,7 @@ export async function applyTextPatchesWithReport(
       const patch = queue.shift()!;
       const original = patch.originalText ?? "";
       const nextText = patch.text.replace(/\s*\n\s*/g, " ");
-      const located = original ? findShows(streams, patch, original) : null;
+      const located = original ? findShows(streams, patch, original, decode) : null;
       const head = located?.shows[0];
       const fontInfo = head ? fonts.get(head.fontName) : undefined;
       const match = matchFont({
@@ -1467,18 +1708,26 @@ export async function applyTextPatchesWithReport(
           { stream: located.stream, shows: located.shows, score: 0 },
           patch,
           original,
+          decode,
         );
       }
 
       const encodingMismatch =
         !!original.trim() && !streamTextMatchesVisual(write.glyphSource, original);
-      const reuse = canReuseEmbeddedFont(fontInfo, write.glyphSource, write.text, head, original);
+      const reuse = canReuseEmbeddedFont(
+        fontInfo,
+        write.glyphSource,
+        write.text,
+        write.dropRest ? { ...head, bytes: concatShowBytes(located.shows) } : head,
+        original,
+      );
       const winAnsiMissing = charsMissingFromWinAnsi(write.text);
       const systemBytes =
         patch.fontChoice?.source === "system" ? patch.fontChoice.embedBytes : undefined;
       const preferSystem = !!systemBytes && patch.fontChoice?.source === "system";
       const preferBundled =
-        patch.fontChoice?.source === "bundled" || (!preferSystem && encodingMismatch);
+        patch.fontChoice?.source === "bundled" ||
+        (!preferSystem && (encodingMismatch || (!reuse && !!fontInfo?.cid)));
       const sourceSize = visualShowFontSize(head, patch.fontSize);
       const writeWidth = Math.max(
         patch.width,
@@ -1537,21 +1786,12 @@ export async function applyTextPatchesWithReport(
         try {
           await registerPdfFontkit(doc);
           const sysFont = await doc.embedFont(systemBytes, { subset: true });
-          const size = sizeForWrite(write.text, sourceSize, writeWidth, sysFont);
-          const fontKey = ensurePageFont(page, sysFont);
           const removed = write.dropRest ? located.shows : [head];
-          for (const show of [...removed].reverse()) {
-            located.stream.tokens = removeShow(located.stream.tokens, show);
-          }
+          const placed = placeRedraw(patch, removed, sourceSize, sysFont, write.text);
+          const fontKey = ensurePageFont(page, sysFont);
+          dropTrailingShows(located.stream, removed);
           const encoded = encodePdfHex(sysFont.encodeText(write.text).asBytes(), write.text);
-          appendRedraw(
-            located.stream,
-            { ...patch, text: write.text },
-            head,
-            fontKey,
-            size,
-            encoded,
-          );
+          appendRedraw(located.stream, placed.patch, head, fontKey, placed.size, encoded);
           located.stream.dirty = true;
           reports.push({
             page: patch.page,
@@ -1580,14 +1820,12 @@ export async function applyTextPatchesWithReport(
           continue;
         }
         const uniFont = await embedUnicodeFallbackFont(doc, fallback.face);
-        const size = sizeForWrite(write.text, sourceSize, writeWidth, uniFont);
-        const fontKey = ensurePageFont(page, uniFont);
         const removed = write.dropRest ? located.shows : [head];
-        for (const show of [...removed].reverse()) {
-          located.stream.tokens = removeShow(located.stream.tokens, show);
-        }
+        const placed = placeRedraw(patch, removed, sourceSize, uniFont, write.text);
+        const fontKey = ensurePageFont(page, uniFont);
+        dropTrailingShows(located.stream, removed);
         const encoded = encodePdfHex(uniFont.encodeText(write.text).asBytes(), write.text);
-        appendRedraw(located.stream, { ...patch, text: write.text }, head, fontKey, size, encoded);
+        appendRedraw(located.stream, placed.patch, head, fontKey, placed.size, encoded);
         located.stream.dirty = true;
         reports.push({
           page: patch.page,
@@ -1604,13 +1842,11 @@ export async function applyTextPatchesWithReport(
       }
 
       const stdFont = await embed(match.standard);
-      const size = sizeForWrite(write.text, sourceSize, writeWidth, stdFont);
-      const fontKey = ensurePageFont(page, stdFont);
       const removedStd = write.dropRest ? located.shows : [head];
-      for (const show of [...removedStd].reverse()) {
-        located.stream.tokens = removeShow(located.stream.tokens, show);
-      }
-      appendRedraw(located.stream, { ...patch, text: write.text }, head, fontKey, size);
+      const placed = placeRedraw(patch, removedStd, sourceSize, stdFont, write.text);
+      const fontKey = ensurePageFont(page, stdFont);
+      dropTrailingShows(located.stream, removedStd);
+      appendRedraw(located.stream, placed.patch, head, fontKey, placed.size);
       located.stream.dirty = true;
       reports.push({
         page: patch.page,
@@ -1708,6 +1944,18 @@ export async function listPageShownText(bytes: ArrayBuffer, pageNumber: number):
   if (!page) return [];
   const streams = allPageStreams(doc, page);
   return streams.flatMap((s) => extractShownStrings(s.tokens));
+}
+
+export async function unicodeShows<T extends TextShow>(
+  bytes: ArrayBuffer,
+  pageNumber: number,
+  shows: T[],
+): Promise<T[]> {
+  const doc = await loadDoc(bytes);
+  const page = doc.getPages()[pageNumber - 1];
+  if (!page) return shows;
+  const decode = showDecoder(doc, page);
+  return shows.map((show) => decode(show) as T);
 }
 
 export async function listPageTextShows(
