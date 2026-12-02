@@ -107,7 +107,7 @@ describe("Apply / Enhance exit contracts", () => {
         lineCount: 40,
         textSelectMode: "line",
       }).body,
-    ).toMatch(/click any line on the page/i);
+    ).toMatch(/click a word on the page/i);
     expect(
       emptySelectionCopy({
         showingOcr: false,

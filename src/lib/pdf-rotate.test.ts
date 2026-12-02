@@ -18,6 +18,7 @@ import {
   sessionRotationList,
   stepSessionRotation,
   viewportPointToPdf,
+  inspectPageLayout,
   viewBoxFromSize,
   type PageRotateDeg,
 } from "./pdf-rotate";
@@ -45,6 +46,16 @@ async function rotationsOf(bytes: Uint8Array | ArrayBuffer): Promise<PageRotateD
   const buf = bytes instanceof Uint8Array ? asBuffer(bytes) : bytes;
   return listPageRotations(buf);
 }
+
+describe("page view box", () => {
+  it("keeps a crop-box origin so highlights land on the painted words", async () => {
+    const doc = await PDFDocument.create();
+    const page = doc.addPage([612, 792]);
+    page.setCropBox(36, 36, 540, 720);
+    const layout = await inspectPageLayout(asBuffer(await doc.save()));
+    expect(layout.viewBoxes[0]).toEqual([36, 36, 576, 756]);
+  });
+});
 
 describe("rotate helpers", () => {
   it("normalizes any multiple of 90 into 0/90/180/270", () => {

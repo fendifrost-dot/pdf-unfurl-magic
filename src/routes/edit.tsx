@@ -1,4 +1,4 @@
-import { createFileRoute } from "@tanstack/react-router";
+import { createFileRoute, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import {
@@ -28,6 +28,7 @@ import {
   RotateCcw,
   RotateCw,
 } from "lucide-react";
+import { stageLedgerImport, transactionsFromLines } from "@/lib/ledger";
 import { AppShell } from "@/components/app-shell";
 import { PdfDropZone } from "@/components/pdf-drop-zone";
 import { PdfPasswordDialog } from "@/components/pdf-password-dialog";
@@ -283,6 +284,13 @@ function markKindLabel(mark: AnnotationBurn): string {
 
 const CANVAS_WIDTH = 720;
 
+/** CSS size must match the overlay frame. A fixed pixel canvas drifts off the hit boxes. */
+function mountEditorCanvas(canvas: HTMLCanvasElement) {
+  canvas.className = "block h-auto w-full rounded-sm";
+  canvas.style.width = "100%";
+  canvas.style.height = "auto";
+}
+
 function findLineOrMember(lines: TextLine[], id: string): TextLine | undefined {
   for (const line of lines) {
     if (line.id === id) return line;
@@ -426,6 +434,9 @@ function boxStyle(
   view: { width: number; height: number },
   layout?: { viewBox: PdfViewBox; rotation: PageRotateDeg },
 ) {
+  if (!(view.width > 0) || !(view.height > 0)) {
+    return { left: "0%", top: "0%", width: "0%", height: "0%" };
+  }
   const rotation = layout?.rotation ?? 0;
   const viewBox =
     layout?.viewBox ??
@@ -434,12 +445,13 @@ function boxStyle(
   return {
     left: `${(box.x / view.width) * 100}%`,
     top: `${(box.y / view.height) * 100}%`,
-    width: `${(Math.max(box.width, 8) / view.width) * 100}%`,
-    height: `${(Math.max(box.height, 8) / view.height) * 100}%`,
+    width: `${(Math.max(box.width, 1) / view.width) * 100}%`,
+    height: `${(Math.max(box.height, 1) / view.height) * 100}%`,
   };
 }
 
 function Editor() {
+  const navigate = useNavigate();
   const [doc, setDoc] = useState<Doc | null>(null);
   const [page, setPage] = useState(1);
   const [lines, setLines] = useState<TextLine[]>([]);
@@ -903,7 +915,7 @@ function Editor() {
         const holder = holderRef.current;
         if (holder && gen === canvasGenRef.current) {
           holder.replaceChildren(canvas);
-          canvas.className = "block w-full h-auto rounded-sm";
+          mountEditorCanvas(canvas);
           setScale(viewport.scale);
           setViewSize({ width: viewport.width, height: viewport.height });
         }
@@ -958,7 +970,7 @@ function Editor() {
       const holder = holderRef.current;
       if (holder) {
         holder.replaceChildren(canvas);
-        canvas.className = "block w-full h-auto rounded-sm";
+        mountEditorCanvas(canvas);
       }
       setScale(viewport.scale);
       setViewSize({ width: viewport.width, height: viewport.height });
@@ -1251,7 +1263,9 @@ function Editor() {
 
   const focusTextDraft = () => {
     window.requestAnimationFrame(() => {
-      document.querySelector<HTMLTextAreaElement>("[data-testid=edit-draft]")?.focus();
+      window.requestAnimationFrame(() => {
+        document.querySelector<HTMLElement>("[data-testid=edit-draft]")?.focus();
+      });
     });
   };
 
@@ -2022,8 +2036,6 @@ function Editor() {
         const isMoved = positionMoved(line) || !!line.members?.some((run) => positionMoved(run));
         const textChanged = overlay.isEdited || !!memberEdited;
         const isEdited = textChanged || isMoved;
-        const isSelected =
-          selectedId === line.id || !!line.members?.some((run) => run.id === selectedId);
         const fill = overlayFillMode({
           isEdited,
           isLivePreview: overlay.isLivePreview,
@@ -2043,8 +2055,11 @@ function Editor() {
           }) &&
           !(columnar && overlay.isLivePreview && !showEditHighlight) &&
           !chunky;
-        const boxes = chunky && line.members?.length ? line.members : [line];
-        return boxes.map((box) => (
+        const boxes = line.members?.length ? line.members : [line];
+        return boxes.map((box) => {
+          const boxSelected = selectedId === box.id || selectedId === line.id;
+          const descent = Math.min(box.fontSize * 0.2, 3);
+          return (
           <button
             key={box.id === line.id ? line.id : `${line.id}-${box.id}`}
             type="button"
@@ -2052,31 +2067,27 @@ function Editor() {
             data-edited={isEdited ? "true" : "false"}
             data-overlay-fill={fill}
             data-overlay-label={showLabel ? "visible" : "sr-only"}
-            data-overlay-text={overlay.displayText}
+            data-overlay-text={box.text}
             data-chunk-run={chunky ? "true" : undefined}
             onClick={(event) => {
-              if (event.shiftKey && line.members && line.members.length > 1) {
-                if (box.id !== line.id) {
-                  select(box);
-                  return;
-                }
-                const rect = event.currentTarget.getBoundingClientRect();
-                const rel = rect.width > 0 ? (event.clientX - rect.left) / rect.width : 0;
-                const pdfX = line.x + rel * line.width;
-                const member = [...line.members]
-                  .reverse()
-                  .find((run) => pdfX >= run.x - 1 && pdfX <= run.x + run.width + 1);
-                select(member ?? line);
-                return;
-              }
-              select(line);
+              event.preventDefault();
+              select(event.shiftKey || box.id === line.id ? line : box);
+              focusTextDraft();
             }}
-            title={overlay.displayText}
-            data-text={overlay.displayText}
-            style={boxStyle(box.x, box.y, box.width, box.height, scale, viewSize, overlayLayout)}
+            title={box.text}
+            data-text={box.text}
+            style={boxStyle(
+              box.x,
+              box.y - descent,
+              box.width,
+              box.height + descent,
+              scale,
+              viewSize,
+              overlayLayout,
+            )}
             className={[
               textOverlayChromeClass({
-                isSelected,
+                isSelected: boxSelected,
                 isEdited,
                 isLivePreview: overlay.isLivePreview,
                 showHighlight: showEditHighlight,
@@ -2092,13 +2103,16 @@ function Editor() {
                 className={textOverlayLabelClass(fill)}
                 style={{ fontSize: `${Math.max(9, Math.min(22, box.fontSize * scale * 0.92))}px` }}
               >
-                {overlay.displayText}
+                {selectedId === box.id || (selectedId === line.id && boxes.length === 1)
+                  ? overlay.displayText
+                  : box.text}
               </span>
             ) : (
               <span className="sr-only">Edit: {box.text}</span>
             )}
           </button>
-        ));
+          );
+        });
       }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [
@@ -2478,8 +2492,34 @@ function Editor() {
                       ? "Line / Select any leave Enhance and restore click-to-edit on this page."
                       : textSelectMode === "marquee"
                         ? "Drag a rectangle over any runs or several rows. Each selected row opens in the chunk editor."
-                        : "Click a row to edit the whole line. Shift-click a fragment for one run."}
+                        : "Click a word to highlight and edit it. Shift-click a row to edit the whole line."}
                   </p>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    data-testid="open-running-ledger"
+                    disabled={!doc || lines.length === 0}
+                    onClick={() => {
+                      const built = transactionsFromLines(
+                        lines.map((line) => ({ text: line.text, x: line.x, y: line.y })),
+                      );
+                      if (built.transactions.length === 0 && built.startingBalance === null) {
+                        setApplyNotice(
+                          "No amounts on this page. Open the ledger from the header, or click a word that includes a number.",
+                        );
+                        return;
+                      }
+                      stageLedgerImport({
+                        source: doc ? `${doc.name} · page ${page}` : `Page ${page}`,
+                        startingBalance: built.startingBalance,
+                        transactions: built.transactions,
+                      });
+                      void navigate({ to: "/ledger" });
+                    }}
+                  >
+                    Running ledger
+                  </Button>
                 </div>
               )}
 

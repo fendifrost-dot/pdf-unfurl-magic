@@ -97,6 +97,16 @@ describe("preferReadableText", () => {
   });
 });
 
+describe("groupTextItems hit boxes", () => {
+  it("widens a zero-width run so a click covers the word", () => {
+    const [line] = groupTextItems(
+      [{ str: "Rent", x: 72, y: 700, w: 0, h: 12, fontName: "F1", fontFamily: "Helvetica" }],
+      1,
+    );
+    expect(line?.width ?? 0).toBeGreaterThan(20);
+  });
+});
+
 describe("mergeLinesByBaseline", () => {
   it("merges tiny same-baseline fragments into one selectable line", () => {
     const item = (str: string, x: number, w: number, fontName = "F1"): RawTextItem => ({

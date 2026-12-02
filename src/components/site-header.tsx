@@ -4,11 +4,12 @@ import { useState } from "react";
 import { Button } from "@/components/ui/button";
 
 const LINKS: Array<{
-  to: "/edit" | "/split" | "/merge" | "/scan" | "/sign";
+  to: "/edit" | "/ledger" | "/split" | "/merge" | "/scan" | "/sign";
   label: string;
   hash?: string;
 }> = [
   { to: "/edit", label: "Edit" },
+  { to: "/ledger", label: "Ledger" },
   { to: "/edit", hash: "form", label: "Form" },
   { to: "/edit", hash: "marks", label: "Mark" },
   { to: "/split", label: "Split" },

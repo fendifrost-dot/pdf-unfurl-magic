@@ -15,6 +15,7 @@ import {
 } from "./pdf-text-edit";
 import { sameVisibleRun } from "./pdf-content-stream";
 import { normalizeRotateDeg } from "./pdf-rotate";
+import { estimateWidth } from "./text-helpers";
 
 type PdfJs = typeof import("pdfjs-dist");
 
@@ -106,8 +107,19 @@ const TRAILING_MONEY = /[,$€£¥.\-–—−]$/;
  * together only when they share a font and the gap is word-sized — table
  * columns (amount vs label) stay separate so we rewrite one Tj, not a row.
  */
+function coveredWidth(item: RawTextItem): number {
+  const estimated = estimateWidth(item.str, item.h || 10);
+  if (item.w >= estimated * 0.45) return item.w;
+  return Math.max(item.w, estimated);
+}
+
 export function groupTextItems(items: RawTextItem[], pageNumber: number): TextLine[] {
-  const raw = [...items].sort((a, b) => b.y - a.y || a.x - b.x);
+  const raw = items
+    .map((item) => {
+      const w = coveredWidth(item);
+      return w === item.w ? item : { ...item, w };
+    })
+    .sort((a, b) => b.y - a.y || a.x - b.x);
   const groups: RawTextItem[][] = [];
 
   for (const item of raw) {
