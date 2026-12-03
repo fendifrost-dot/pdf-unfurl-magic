@@ -1513,7 +1513,10 @@ export async function inspectTextPatch(
           fontInfo,
           write.glyphSource,
           write.text,
-          write.dropRest ? { ...head, bytes: concatShowBytes(located.shows) } : head,
+          // shows[0] is TextShow | undefined; dropRest is set only when it exists.
+          write.dropRest && head
+            ? { ...head, bytes: concatShowBytes(located.shows) }
+            : head,
           original,
         )
       : false;
